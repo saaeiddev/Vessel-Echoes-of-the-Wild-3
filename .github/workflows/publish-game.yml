@@ -1,0 +1,41 @@
+name: Publish game
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract original game
+        run: |
+          mkdir -p /tmp/vessel
+          unzip -o vessel-echoes-of-wild-9c0f1bda-f70c-451f-b2f2-0726689b5bd6.zip -d /tmp/vessel
+          entry=$(find /tmp/vessel -name index.html -not -path '*/node_modules/*' | head -n 1)
+          test -n "$entry"
+          cp -a "$(dirname "$entry")/." .
+          touch .nojekyll
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add .
+          git diff --cached --quiet || git commit -m "Extract original playable game"
+          git push
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+  deploy:
+    needs: extract
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
