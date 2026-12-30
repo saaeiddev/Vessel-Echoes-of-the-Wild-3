@@ -1,41 +1,54 @@
-name: Publish game
+name: Check published game
 on:
+  workflow_dispatch:
   push:
     branches: [main]
-  workflow_dispatch:
+    paths: ['.github/workflows/publish-game.yml']
+
+# GitHub Pages serves the extracted files directly from main.
+# This check never replaces the working tree with the original archive.
 permissions:
-  contents: write
+  contents: read
+
 jobs:
-  extract:
+  play:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Extract original game
+      - name: Check the live game in Chrome
         run: |
-          mkdir -p /tmp/vessel
-          unzip -o vessel-echoes-of-wild-9c0f1bda-f70c-451f-b2f2-0726689b5bd6.zip -d /tmp/vessel
-          entry=$(find /tmp/vessel -name index.html -not -path '*/node_modules/*' | head -n 1)
-          test -n "$entry"
-          cp -a "$(dirname "$entry")/." .
-          touch .nojekyll
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git add .
-          git diff --cached --quiet || git commit -m "Extract original playable game"
-          git push
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: .
-  deploy:
-    needs: extract
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy
-        id: deployment
-        uses: actions/deploy-pages@v4
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright-core';
+          import assert from 'node:assert/strict';
+          const browser = await chromium.launch({
+            channel: 'chrome', args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader']
+          });
+          try {
+            const page = await browser.newPage({ viewport: { width: 800, height: 480 } });
+            page.setDefaultTimeout(60000);
+            const errors = [];
+            page.on('pageerror', e => { console.error(e.message); errors.push(e.message); });
+            page.on('response', r => {
+              if (r.status() >= 400) console.warn(r.status(), r.url());
+            });
+            const response = await page.goto('https://saaeiddev.github.io/Vessel-Echoes-of-the-Wild-3/', { waitUntil: 'domcontentloaded' });
+            assert.equal(response.status(), 200);
+            await page.getByRole('button', { name: 'New Game' }).click();
+            await page.locator('#hud-stage-tag').waitFor({ state: 'visible' });
+            console.log('Entered', await page.locator('#hud-stage-tag').innerText());
+            await page.waitForFunction(() => {
+              const canvas = document.querySelector('#game-canvas');
+              const gl = canvas.getContext('webgl2');
+              return gl && !gl.isContextLost() && gl.drawingBufferWidth > 0;
+            });
+            await page.keyboard.press('j');
+            await page.locator('#journal-modal').waitFor({ state: 'visible' });
+            await page.locator('#btn-journal-close').click();
+            await page.locator('#journal-modal').waitFor({ state: 'hidden' });
+            console.log('Journal opened and closed. WebGL2 is active.');
+            assert.deepEqual(errors, []);
+          } finally {
+            await browser.close();
+          }
+          JS
